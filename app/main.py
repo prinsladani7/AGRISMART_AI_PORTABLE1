@@ -18,6 +18,39 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
 sys.path.insert(0, PROJECT_ROOT)
 
+
+def load_dotenv_file(dotenv_path: Optional[str] = None) -> bool:
+    """
+    Lightweight, zero-dependency .env loader.
+    Loads key-value pairs from .env into os.environ without overwriting existing environment variables.
+    """
+    if dotenv_path is None:
+        dotenv_path = os.path.join(PROJECT_ROOT, ".env")
+    if not os.path.isfile(dotenv_path):
+        return False
+    try:
+        with open(dotenv_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip()
+                    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                        val = val[1:-1]
+                    if key and key not in os.environ:
+                        os.environ[key] = val
+        return True
+    except Exception as err:
+        print(f"[AgriSmart Env] Warning: Failed to parse .env file: {err}")
+        return False
+
+
+# Auto-load .env configuration if present
+load_dotenv_file()
+
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -25,13 +58,14 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Query, Depends
+from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Query, Depends, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
+from app.modules.rate_limiter import get_rate_limiter, extract_client_ip, RateLimitResult
 
 # Import core and bonus modules
-from model.predict import predict, InvalidPlantImageError
+from model.predict import predict, InvalidPlantImageError, CLASSES
 from app.modules.crop_recommender import recommend_crops, INDIAN_DISTRICTS
 from app.modules.smart_irrigation import calculate_smart_irrigation
 from app.modules.weather_service import get_weather_intelligence
@@ -42,14 +76,27 @@ from app.modules.web_verifier import verify_disease_with_web, verify_and_answer_
 from app.modules.iot_simulator import get_current_iot_telemetry, trigger_iot_scenario
 from app.modules.iot_manager import iot_manager
 
+import sqlite3
+import logging
+import re
+
+logger = logging.getLogger("agrismart.api")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s"
+)
+
 from app.modules.agentic_advisor import run_agent_loop
 from app.database import (
     register_user, authenticate_user, save_diagnosis_record, get_diagnosis_history,
     save_crop_recommendation, save_feedback, get_feedback_summary,
-    update_user_profile, change_user_password, export_user_data
+    update_user_profile, change_user_password, reset_user_password, export_user_data
 )
 from app.supabase_client import (
     get_supabase_status, sync_user_to_supabase, sync_diagnosis_to_supabase
+)
+from app.modules.file_security import (
+    secure_isolated_upload, FileValidationError, verify_storage_is_isolated, ISOLATED_UPLOAD_DIR
 )
 
 app = FastAPI(
@@ -66,10 +113,173 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    """
+    Appends hardened enterprise security headers to every response to prevent
+    clickjacking, MIME-sniffing, and XSS vulnerabilities in production.
+    """
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
+
+# -------------------------------------------------------------
+# GLOBAL EXCEPTION HANDLERS (Information Leakage Prevention)
+# -------------------------------------------------------------
+@app.exception_handler(Exception)
+async def global_unhandled_exception_handler(request: Request, exc: Exception):
+    """
+    Catches any unhandled Python exception.
+    Logs the full traceback server-side for developer diagnosis,
+    while returning a clean, generic JSON error without leaking stack traces or internal paths.
+    """
+    client_ip = extract_client_ip(request.headers, request.client.host if request.client else None)
+    logger.error(
+        "Unhandled exception on %s %s from IP %s: %s",
+        request.method, request.url.path, client_ip, exc,
+        exc_info=True
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "internal_server_error",
+            "message": "An unexpected error occurred while processing your request. Please try again later.",
+            "status_code": 500
+        }
+    )
+
+
+@app.exception_handler(sqlite3.Error)
+async def global_database_exception_handler(request: Request, exc: sqlite3.Error):
+    """
+    Catches raw SQLite database errors.
+    Logs the raw SQL error and query details server-side,
+    while returning a clean, generic error to prevent database schema disclosure.
+    """
+    client_ip = extract_client_ip(request.headers, request.client.host if request.client else None)
+    logger.error(
+        "Database exception on %s %s from IP %s: %s",
+        request.method, request.url.path, client_ip, exc,
+        exc_info=True
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "database_error",
+            "message": "A database operation could not be completed. Please try again later.",
+            "status_code": 500
+        }
+    )
+
+
+@app.exception_handler(HTTPException)
+async def global_http_exception_handler(request: Request, exc: HTTPException):
+    """
+    Sanitizes HTTPExceptions so no internal filesystem paths or stack traces leak to users.
+    """
+    detail = exc.detail
+    if isinstance(detail, str):
+        has_path = bool(re.search(r'[A-Za-z]:\\[^"\'\n]+', detail) or re.search(r'/(?:Users|home|app|tmp|var)/[^\s"\'<>]+', detail))
+        has_trace = "Traceback (most recent call last)" in detail or 'File "' in detail
+        if has_path or has_trace:
+            logger.warning("Sanitized sensitive path or traceback from HTTPException detail: %s", detail)
+            detail = "An internal processing error occurred. Details have been logged for administrative review."
+
+    content = {
+        "error": "http_error",
+        "detail": detail,
+        "status_code": exc.status_code
+    }
+    if isinstance(detail, dict):
+        content.update(detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=content,
+        headers=exc.headers
+    )
+
+
+# -------------------------------------------------------------
+# TIERED RATE LIMITING MIDDLEWARE (Public & Authenticated)
+# -------------------------------------------------------------
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    limiter = get_rate_limiter()
+    path = request.url.path
+    
+    # Exclude non-API paths, static files, openapi documentation
+    # Exclude continuous background hardware telemetry & polling endpoints so live sensors don't lock out farmers
+    exempt_paths = (
+        "/health",
+        "/api/health",
+        "/api/iot/status",
+        "/api/iot/telemetry",
+        "/api/system/network-ip",
+        "/api/iot/arduino-sketch",
+        "/api/iot/ports",
+        "/api/supabase/status",
+    )
+    # Also exclude authentication routes (they are rate-limited with per-account exponential backoff inside route handlers)
+    auth_paths = (
+        "/api/auth/login",
+        "/api/auth/register",
+        "/api/user/change-password",
+        "/api/auth/reset-password"
+    )
+    if (
+        not path.startswith("/api/")
+        or path.startswith("/static")
+        or path.startswith("/report-assets")
+        or path in auth_paths
+        or path in exempt_paths
+        or path.startswith("/docs")
+        or path.startswith("/openapi.json")
+    ):
+        return await call_next(request)
+    
+    client_ip = extract_client_ip(request.headers, request.client.host if request.client else None)
+    
+    # Check if request has authenticated user context
+    user_id = request.query_params.get("user_id") or request.headers.get("X-User-Id") or request.headers.get("x-user-id")
+    
+    if user_id:
+        res = limiter.check_authenticated_rate_limit(user_id=user_id, ip=client_ip, endpoint=path)
+    else:
+        res = limiter.check_public_rate_limit(ip=client_ip, endpoint=path)
+        
+    if not res.allowed:
+        return JSONResponse(
+            status_code=429,
+            content={
+                "error": "rate_limit_exceeded",
+                "detail": res.detail,
+                "retry_after": res.retry_after,
+                "limit": res.limit,
+                "limit_type": res.limit_type
+            },
+            headers=res.to_headers()
+        )
+        
+    response = await call_next(request)
+    
+    # Attach standard rate limit headers
+    for k, v in res.to_headers().items():
+        response.headers[k] = v
+        
+    return response
+
 # Static files mount
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 os.makedirs(STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+# Verify uploaded files are isolated outside the web root
+assert verify_storage_is_isolated(STATIC_DIR), "Upload storage directory must not reside inside web root!"
 
 REPORT_DIR = os.path.join(PROJECT_ROOT, "report")
 if os.path.exists(REPORT_DIR):
@@ -82,6 +292,38 @@ def serve_index():
     if os.path.exists(index_file):
         return FileResponse(index_file)
     return {"message": "AgriSmart AI API is active. UI file loading."}
+
+
+@app.get("/health")
+@app.get("/api/health")
+def api_health():
+    """
+    Production health check endpoint for container orchestrators, load balancers,
+    Docker HEALTHCHECK, Render, and cloud uptime monitors.
+    """
+    db_status = "ok"
+    try:
+        from app.database import get_db_connection
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT 1")
+        conn.close()
+    except Exception as e:
+        db_status = f"unhealthy: {type(e).__name__}"
+
+    model_ready = len(CLASSES) > 0
+    overall_status = "healthy" if (db_status == "ok" and model_ready) else "degraded"
+
+    return {
+        "status": overall_status,
+        "service": "AgriSmart AI",
+        "version": "2.0.0",
+        "database": db_status,
+        "classes_count": len(CLASSES),
+        "model_status": "ready" if model_ready else "degraded",
+        "storage_isolated": os.path.isdir(ISOLATED_UPLOAD_DIR),
+        "environment": os.environ.get("ENVIRONMENT", "production")
+    }
 
 
 # -------------------------------------------------------------
@@ -97,9 +339,22 @@ class RegisterRequest(BaseModel):
 
 
 @app.post("/api/auth/register")
-def api_register(req: RegisterRequest):
+def api_register(req: RegisterRequest, request: Request):
+    limiter = get_rate_limiter()
+    client_ip = extract_client_ip(request.headers, request.client.host if request.client else None)
+    
+    rate_check = limiter.check_auth_rate_limit(account=req.email_or_phone, ip=client_ip)
+    if not rate_check.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=rate_check.detail,
+            headers=rate_check.to_headers()
+        )
+    
     if len(req.password) < 4:
+        limiter.record_auth_result(account=req.email_or_phone, ip=client_ip, success=False)
         raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+        
     res = register_user(
         name=req.name,
         email_or_phone=req.email_or_phone,
@@ -109,8 +364,10 @@ def api_register(req: RegisterRequest):
         language=req.language
     )
     if not res["success"]:
+        limiter.record_auth_result(account=req.email_or_phone, ip=client_ip, success=False)
         raise HTTPException(status_code=400, detail=res["error"])
     
+    limiter.record_auth_result(account=req.email_or_phone, ip=client_ip, success=True)
     # Attempt background sync to Supabase
     sync_user_to_supabase(res["user"])
     return res
@@ -122,10 +379,57 @@ class LoginRequest(BaseModel):
 
 
 @app.post("/api/auth/login")
-def api_login(req: LoginRequest):
+def api_login(req: LoginRequest, request: Request):
+    limiter = get_rate_limiter()
+    client_ip = extract_client_ip(request.headers, request.client.host if request.client else None)
+    
+    rate_check = limiter.check_auth_rate_limit(account=req.email_or_phone, ip=client_ip)
+    if not rate_check.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=rate_check.detail,
+            headers=rate_check.to_headers()
+        )
+        
     res = authenticate_user(email_or_phone=req.email_or_phone, password=req.password)
     if not res["success"]:
+        limiter.record_auth_result(account=req.email_or_phone, ip=client_ip, success=False)
         raise HTTPException(status_code=401, detail=res["error"])
+        
+    # Reset backoff counters on successful login
+    limiter.record_auth_result(account=req.email_or_phone, ip=client_ip, success=True)
+    return res
+
+
+class ResetPasswordRequest(BaseModel):
+    email_or_phone: str
+    new_password: str
+
+
+@app.post("/api/auth/reset-password")
+def api_reset_password(req: ResetPasswordRequest, request: Request):
+    limiter = get_rate_limiter()
+    client_ip = extract_client_ip(request.headers, request.client.host if request.client else None)
+    
+    rate_check = limiter.check_auth_rate_limit(account=req.email_or_phone, ip=client_ip)
+    if not rate_check.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=rate_check.detail,
+            headers=rate_check.to_headers()
+        )
+    
+    if len(req.new_password) < 4:
+        limiter.record_auth_result(account=req.email_or_phone, ip=client_ip, success=False)
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+        
+    res = reset_user_password(email_or_phone=req.email_or_phone, new_password=req.new_password)
+    if not res.get("success"):
+        limiter.record_auth_result(account=req.email_or_phone, ip=client_ip, success=False)
+        status_code = res.get("status_code", 400)
+        raise HTTPException(status_code=status_code, detail=res.get("error", "Failed to reset password"))
+        
+    limiter.record_auth_result(account=req.email_or_phone, ip=client_ip, success=True)
     return res
 
 
@@ -173,15 +477,62 @@ class ChangePasswordRequest(BaseModel):
 
 
 @app.post("/api/user/change-password")
-def api_change_password(req: ChangePasswordRequest):
+def api_change_password(req: ChangePasswordRequest, request: Request):
+    limiter = get_rate_limiter()
+    client_ip = extract_client_ip(request.headers, request.client.host if request.client else None)
+    account_key = f"user_id:{req.user_id}"
+    
+    rate_check = limiter.check_auth_rate_limit(account=account_key, ip=client_ip)
+    if not rate_check.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=rate_check.detail,
+            headers=rate_check.to_headers()
+        )
+        
     res = change_user_password(
         user_id=req.user_id,
         old_password=req.old_password,
         new_password=req.new_password
     )
     if not res.get("success"):
+        limiter.record_auth_result(account=account_key, ip=client_ip, success=False)
         raise HTTPException(status_code=400, detail=res.get("error", "Failed to change password"))
+        
+    limiter.record_auth_result(account=account_key, ip=client_ip, success=True)
     return res
+
+
+# -------------------------------------------------------------
+# DYNAMIC RATE LIMIT CONFIGURATION (Runtime Configurable)
+# -------------------------------------------------------------
+class UpdateRateLimitConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    auth_ip_max: Optional[int] = None
+    auth_ip_window: Optional[int] = None
+    auth_account_threshold: Optional[int] = None
+    auth_backoff_base: Optional[float] = None
+    auth_backoff_factor: Optional[float] = None
+    auth_backoff_max: Optional[float] = None
+    public_ip_max: Optional[int] = None
+    public_ip_window: Optional[int] = None
+    authed_user_max: Optional[int] = None
+    authed_user_window: Optional[int] = None
+
+
+@app.get("/api/system/rate-limit-config")
+def api_get_rate_limit_config():
+    limiter = get_rate_limiter()
+    return {"status": "success", "config": limiter.get_config()}
+
+
+@app.post("/api/system/rate-limit-config")
+def api_update_rate_limit_config(req: UpdateRateLimitConfigRequest):
+    limiter = get_rate_limiter()
+    data = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+    updates = {k: v for k, v in data.items() if v is not None}
+    updated = limiter.update_config(updates)
+    return {"status": "success", "config": updated}
 
 
 @app.get("/api/user/export-data")
@@ -211,111 +562,74 @@ async def predict_disease(
     Performs Live Internet Cross-Verification & Comparison against ICAR/FAO databases.
     Automatically saves record to SQLite database and syncs to Supabase.
     """
-    tmp_path = None
     try:
-        suffix = os.path.splitext(file.filename)[1] or ".jpg"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            shutil.copyfileobj(file.file, tmp)
-            tmp_path = tmp.name
+        with secure_isolated_upload(file) as (tmp_path, clean_filename):
+            weather_dict = None
+            if current_weather:
+                try:
+                    weather_dict = json.loads(current_weather) if isinstance(current_weather, str) else current_weather
+                except Exception:
+                    pass
 
-        weather_dict = None
-        if current_weather:
-            try:
-                weather_dict = json.loads(current_weather) if isinstance(current_weather, str) else current_weather
-            except Exception:
-                pass
+            result = predict(tmp_path, target_crop=target_crop, current_weather=weather_dict, client_filename=clean_filename)
 
-        result = predict(tmp_path, target_crop=target_crop, current_weather=weather_dict)
+            # Save to SQLite database
+            rec_id = save_diagnosis_record(
+                crop=result["crop"],
+                disease=result["display_name"],
+                class_label=result["class_label"],
+                confidence=result["confidence"],
+                is_disease=result["is_disease"],
+                precautions=result["precautions"],
+                treatment=result["chemical_treatment"] or result["organic_treatment"],
+                user_id=user_id,
+                image_name=clean_filename
+            )
+            result["record_id"] = rec_id
 
-        # Save to SQLite database
-        rec_id = save_diagnosis_record(
-            crop=result["crop"],
-            disease=result["display_name"],
-            class_label=result["class_label"],
-            confidence=result["confidence"],
-            is_disease=result["is_disease"],
-            precautions=result["precautions"],
-            treatment=result["chemical_treatment"] or result["organic_treatment"],
-            user_id=user_id,
-            image_name=file.filename
+            # Sync to Supabase if configured
+            sync_diagnosis_to_supabase({
+                "user_id": user_id,
+                "crop": result["crop"],
+                "disease": result["display_name"],
+                "class_label": result["class_label"],
+                "confidence": result["confidence"],
+                "is_disease": result["is_disease"],
+                "symptoms": result["symptoms"],
+                "treatment": result["chemical_treatment"],
+                "image_url": clean_filename
+            })
+
+            return result
+
+    except FileValidationError as e:
+        logger.warning("File upload security validation failed: %s (status=%d)", e.message, e.status_code)
+        raise HTTPException(
+            status_code=e.status_code,
+            detail={
+                "error": "FILE_VALIDATION_ERROR",
+                "message": e.message,
+                "user_guidance": "Please upload a genuine JPG, PNG, WEBP, or BMP plant leaf image under 10 MB."
+            }
         )
-        result["record_id"] = rec_id
-
-        # Sync to Supabase if configured
-        sync_diagnosis_to_supabase({
-            "user_id": user_id,
-            "crop": result["crop"],
-            "disease": result["display_name"],
-            "class_label": result["class_label"],
-            "confidence": result["confidence"],
-            "is_disease": result["is_disease"],
-            "symptoms": result["symptoms"],
-            "treatment": result["chemical_treatment"],
-            "image_url": file.filename
-        })
-
-        return result
     except InvalidPlantImageError as e:
+        logger.info("Non-plant image rejected: %s", e)
         raise HTTPException(
             status_code=400,
             detail={
                 "error": "NOT_A_PLANT_IMAGE",
-                "message": str(e),
-                "user_guidance": "The uploaded photo is not recognized as a plant leaf, crop, tree, fruit, or vegetable. Please upload a clear photo of an agricultural crop, leaf, or plant part."
+                "message": "The uploaded photo is not recognized as an agricultural plant leaf or crop.",
+                "user_guidance": "Please upload a clear, focused photo of an agricultural crop, leaf, or plant part."
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Inference error: {str(e)}")
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
-
-
-# -------------------------------------------------------------
-# MULTILINGUAL TTS AUDIO PROXY (Hindi, Gujarati, Marathi, English)
-# -------------------------------------------------------------
-_TTS_CACHE: Dict[str, bytes] = {}
-
-@app.get("/api/tts")
-async def api_text_to_speech(text: str = Query(...), lang: str = Query("en")):
-    """
-    Multilingual audio streaming proxy for Indian languages (Hindi, Gujarati, Marathi)
-    and English, solving lack of local Indian voice packs on Windows OS.
-    """
-    clean_text = text.strip()[:250]
-    if not clean_text:
-        raise HTTPException(status_code=400, detail="Text parameter cannot be empty.")
-
-    cache_key = f"{lang}:{clean_text}"
-    if cache_key in _TTS_CACHE:
-        return Response(content=_TTS_CACHE[cache_key], media_type="audio/mpeg")
-
-    url = "https://translate.google.com/translate_tts"
-    params = {
-        "ie": "UTF-8",
-        "tl": lang,
-        "client": "tw-ob",
-        "q": clean_text
-    }
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.get(url, params=params, headers=headers)
-            if resp.status_code == 200 and len(resp.content) > 100:
-                if len(_TTS_CACHE) > 300:
-                    _TTS_CACHE.clear()
-                _TTS_CACHE[cache_key] = resp.content
-                return Response(content=resp.content, media_type="audio/mpeg")
-    except Exception as e:
-        print(f"TTS Streaming warning: {e}")
-
-    raise HTTPException(status_code=502, detail="Audio voice generation temporarily unavailable.")
+        logger.error("Inference pipeline error for file '%s': %s", getattr(file, 'filename', 'unknown'), e, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to process the leaf image due to an internal processing error. Please ensure the image is a valid JPG/PNG format and try again."
+        )
 
 
 @app.get("/api/samples")
@@ -335,8 +649,10 @@ def list_sample_images():
 
 @app.get("/samples/{filename}")
 def serve_sample_image(filename: str):
-    sample_file = os.path.join(PROJECT_ROOT, "model", "test_samples", filename)
-    if os.path.exists(sample_file):
+    safe_filename = os.path.basename(filename)
+    sample_dir = os.path.abspath(os.path.join(PROJECT_ROOT, "model", "test_samples"))
+    sample_file = os.path.abspath(os.path.join(sample_dir, safe_filename))
+    if sample_file.startswith(sample_dir) and os.path.isfile(sample_file):
         return FileResponse(sample_file)
     raise HTTPException(status_code=404, detail="Sample image not found")
 
@@ -647,7 +963,11 @@ def api_tts(text: str = Query(..., max_length=1000), lang: str = Query("en")):
         fp.seek(0)
         return Response(content=fp.getvalue(), media_type="audio/mpeg")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"TTS generation failed: {str(e)}")
+        logger.error("TTS generation error for lang '%s': %s", lang_code, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="Speech synthesis service is temporarily unavailable. Please try again shortly."
+        )
 
 
 class ScenarioRequest(BaseModel):

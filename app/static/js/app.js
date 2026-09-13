@@ -14,6 +14,17 @@
  *  - Edge IoT Gateway & Autonomous Closed-Loop Decision Actuator
  */
 
+// Global Utilities & HTML Sanitization
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
 // Global App State
 let currentSelectedImageFile = null;
 
@@ -42,10 +53,18 @@ let currentUser = savedUser;
 
 // Default language: Hindi ('hi') unless farmer has previously selected another language
 let currentLanguage = localStorage.getItem('agrismart_lang') || (currentUser && currentUser.language) || 'hi';
+// Persistent Location state (Restores last saved GPS or manual district)
+let savedLoc = null;
+try {
+  savedLoc = JSON.parse(localStorage.getItem('agrismart_last_location') || 'null');
+} catch (e) {
+  savedLoc = null;
+}
+
 let currentDiagnosisData = null;
-let userLatitude = 23.0225; // Default: Ahmedabad, Gujarat
-let userLongitude = 72.5714;
-let userLocationName = "Ahmedabad, Gujarat";
+let userLatitude = (savedLoc && typeof savedLoc.lat === 'number') ? savedLoc.lat : 23.0225; // Default: Ahmedabad, Gujarat
+let userLongitude = (savedLoc && typeof savedLoc.lon === 'number') ? savedLoc.lon : 72.5714;
+let userLocationName = (savedLoc && savedLoc.name) ? savedLoc.name : "Ahmedabad, Gujarat";
 let isSpeaking = false;
 let authMode = 'login'; // 'login' or 'register'
 let currentLocMode = 'gps'; // 'gps' or 'manual'
@@ -63,6 +82,7 @@ const TRANSLATIONS = {
     "loc_gps_mode": "GPS Auto",
     "loc_manual_mode": "State & District",
     "nav_login": "Login / Register",
+    "nav_settings": "Settings & Profile",
     "tab_disease": "🌿 Plant Pathology Lab",
     "tab_crop": "🌾 Smart Crop Planner",
     "tab_irrigation": "💧 Precision Irrigation & Weather",
@@ -72,7 +92,7 @@ const TRANSLATIONS = {
     "tab_report": "📊 Benchmark & Field Validation",
     "card_upload_title": "📷 Upload Leaf / Crop Photo",
     "tag_core": "AI Vision Pathology Lab",
-    "card_upload_desc": "AI Vision analyzes visual pathology across 18 shared classes (Tomato, Potato, Corn, Apple, Grape, Pepper).",
+    "card_upload_desc": "AI Vision analyzes visual pathology across 39 classes spanning 14 crops (Tomato, Potato, Corn, Apple, Grape, Pepper, Orange, Blueberry, Cherry, Peach, Raspberry, Soybean, Squash, Strawberry).",
     "label_target_crop": "Crop Under Inspection (Optional / Auto-Detect):",
     "crop_opt_auto": "🔍 Auto-Detect Crop (Any Foliage)",
     "crop_opt_tomato": "🍅 Tomato",
@@ -81,6 +101,14 @@ const TRANSLATIONS = {
     "crop_opt_apple": "🍏 Apple",
     "crop_opt_grape": "🍇 Grape",
     "crop_opt_pepper": "🫑 Bell Pepper",
+    "crop_opt_blueberry": "🫐 Blueberry",
+    "crop_opt_cherry": "🍒 Cherry",
+    "crop_opt_orange": "🍊 Orange / Citrus",
+    "crop_opt_peach": "🍑 Peach",
+    "crop_opt_raspberry": "🍇 Raspberry",
+    "crop_opt_soybean": "🌱 Soybean",
+    "crop_opt_squash": "🎃 Squash / Pumpkin",
+    "crop_opt_strawberry": "🍓 Strawberry",
     "crop_cotton": "Cotton",
     "crop_fallow": "Fallow Land",
     "crop_legumes": "Legumes / Pulses",
@@ -177,6 +205,7 @@ const TRANSLATIONS = {
     "quick_prompts_title": "Quick Prompts:",
     "chat_welcome": "Namaste! I am your AI Agronomy Advisor. Ask me anything about crop diseases, pest remedies, irrigation timing, or fertilizer schedules. I provide verified ICAR-backed recommendations with voice support.",
     "btn_send": "Send",
+    "btn_clear_chat": "Clear Chat",
     "iot_title": "📡 IoT Edge Sensor Gateway (ESP32 Stream)",
     "tag_bonus_f": "Edge IoT Gateway",
     "gauge_moist": "Soil Moisture",
@@ -208,6 +237,11 @@ const TRANSLATIONS = {
     "auth_loc_label": "State / Region:",
     "auth_crop_label": "Primary Crop:",
     "auth_lang_label": "Preferred Language:",
+    "auth_theme_label": "🎨 Theme & Display Mode:",
+    "theme_opt_standard": "🌿 Farm Green (Standard)",
+    "theme_opt_dark": "🌙 Night Mode (Dark)",
+    "theme_opt_contrast": "☀️ High Sunlight Contrast",
+    "theme_opt_harvest": "🌾 Golden Harvest (Amber)",
     "btn_login_submit": "Sign In to Farm Account",
     "btn_register_submit": "Create My Farm Account",
     "btn_back_home": "⬅ Back to Scanner",
@@ -292,6 +326,8 @@ const TRANSLATIONS = {
     "theme_sunlight_sub": "High Contrast Field",
     "theme_night": "Night Mode",
     "theme_night_sub": "Dark Low-Glare",
+    "theme_harvest": "Golden Harvest",
+    "theme_harvest_sub": "Warm Amber Earth",
     "set_label_fontsize": "Font Readability Size",
     "font_normal": "Standard (100%)",
     "font_large": "Senior / Large (115%)",
@@ -338,6 +374,7 @@ const TRANSLATIONS = {
     "loc_gps_mode": "जीपीएस स्वतः",
     "loc_manual_mode": "राज्य व जिला",
     "nav_login": "लॉग इन / पंजीकरण",
+    "nav_settings": "सेटिंग्स एवं प्रोफ़ाइल",
     "tab_disease": "🌿 पादप रोग निदान प्रयोगशाला",
     "tab_crop": "🌾 स्मार्ट फसल योजनाकार",
     "tab_irrigation": "💧 सटीक सिंचाई एवं मौसम",
@@ -347,7 +384,7 @@ const TRANSLATIONS = {
     "tab_report": "📊 बेंचमार्क एवं फील्ड सत्यापन",
     "card_upload_title": "📷 पत्ती या फसल की तस्वीर अपलोड करें",
     "tag_core": "एआई विज़न रोग विज्ञान प्रयोगशाला",
-    "card_upload_desc": "एआई विज़न 18 फसल-रोग वर्गों (टमाटर, आलू, मक्का, सेब, अंगूर, मिर्च) में वास्तविक पैथोलॉजी की जांच करता है।",
+    "card_upload_desc": "एआई विज़न 39 फसल-रोग वर्गों (14 फसलों: टमाटर, आलू, मक्का, सेब, अंगूर, मिर्च, संतरा, ब्लूबेरी, चेरी, आड़ू, रसभरी, सोयाबीन, कद्दू, स्ट्रॉबेरी) में वास्तविक पैथोलॉजी की जांच करता है।",
     "label_target_crop": "निरीक्षण हेतु चुनी गई फसल (वैकल्पिक / स्वतः पहचान):",
     "crop_opt_auto": "🔍 स्वतः पहचान (कोई भी फसल / पत्ती)",
     "crop_opt_tomato": "🍅 टमाटर (Tomato)",
@@ -356,6 +393,14 @@ const TRANSLATIONS = {
     "crop_opt_apple": "🍏 सेब (Apple)",
     "crop_opt_grape": "🍇 अंगूर (Grape)",
     "crop_opt_pepper": "🫑 शिमला मिर्च (Bell Pepper)",
+    "crop_opt_blueberry": "🫐 ब्लूबेरी (Blueberry)",
+    "crop_opt_cherry": "🍒 चेरी (Cherry)",
+    "crop_opt_orange": "🍊 संतरा / नींबू वर्गीय (Orange / Citrus)",
+    "crop_opt_peach": "🍑 आड़ू (Peach)",
+    "crop_opt_raspberry": "🍇 रसभरी (Raspberry)",
+    "crop_opt_soybean": "🌱 सोयाबीन (Soybean)",
+    "crop_opt_squash": "🎃 कद्दू / स्क्वैश (Squash / Pumpkin)",
+    "crop_opt_strawberry": "🍓 स्ट्रॉबेरी (Strawberry)",
     "crop_cotton": "कपास (Cotton)",
     "crop_fallow": "परती / खाली जमीन",
     "crop_legumes": "दलहनी फसलें / दालें",
@@ -452,6 +497,7 @@ const TRANSLATIONS = {
     "quick_prompts_title": "त्वरित प्रश्न:",
     "chat_welcome": "नमस्ते! मैं आपका एआई कृषि सलाहकार हूं। फसल रोग, कीट नियंत्रण, सिंचाई समय या खाद संबंधी प्रश्न पूछें।",
     "btn_send": "भेजें",
+    "btn_clear_chat": "चैट साफ़ करें",
     "iot_title": "📡 IoT सेंसर गेटवे (ESP32 लाइव स्ट्रीम)",
     "tag_bonus_f": "एज IoT गेटवे",
     "gauge_moist": "मिट्टी नमी",
@@ -483,6 +529,11 @@ const TRANSLATIONS = {
     "auth_loc_label": "राज्य / जिला:",
     "auth_crop_label": "मुख्य फसल:",
     "auth_lang_label": "पसंदीदा भाषा:",
+    "auth_theme_label": "🎨 थीम और प्रदर्शन मोड:",
+    "theme_opt_standard": "🌿 खेत हरा (मानक)",
+    "theme_opt_dark": "🌙 रात्रि मोड (डार्क)",
+    "theme_opt_contrast": "☀️ तीव्र धूप मोड (हाई कंट्रास्ट)",
+    "theme_opt_harvest": "🌾 सुनहरी फसल (एम्बर)",
     "btn_login_submit": "खाते में लॉग इन करें",
     "btn_register_submit": "मेरा किसान खाता बनाएं",
     "btn_back_home": "⬅ मुख्य स्कैनर पर वापस",
@@ -567,6 +618,8 @@ const TRANSLATIONS = {
     "theme_sunlight_sub": "खेत में तेज धूप हेतु",
     "theme_night": "नाइट मोड (डार्क)",
     "theme_night_sub": "रात में कम चमक",
+    "theme_harvest": "सुनहरी फसल (हार्वेस्ट)",
+    "theme_harvest_sub": "गर्म अंबर व मिट्टी रंग",
     "set_label_fontsize": "अक्षर आकार (फॉन्ट साइज़)",
     "font_normal": "मानक (100%)",
     "font_large": "बड़ा आकार (115% वरिष्ठ)",
@@ -613,6 +666,7 @@ const TRANSLATIONS = {
     "loc_gps_mode": "જીપીએસ આપમેળે",
     "loc_manual_mode": "રાજ્ય અને જિલ્લો",
     "nav_login": "લૉગ ઇન / રજીસ્ટર",
+    "nav_settings": "સેટિંગ્સ અને પ્રોફાઇલ",
     "tab_disease": "🌿 પાક રોગ નિદાન પ્રયોગશાળા",
     "tab_crop": "🌾 સ્માર્ટ પાક આયોજક",
     "tab_irrigation": "💧 ચોક્કસ સિંચાઈ અને હવામાન",
@@ -622,7 +676,7 @@ const TRANSLATIONS = {
     "tab_report": "📊 બેન્ચમાર્ક અને ફિલ્ડ મૂલ્યાંકન",
     "card_upload_title": "📷 પાન અથવા પાકની તસવીર અપલોડ કરો",
     "tag_core": "AI વિઝન પાક રોગ વિજ્ઞાન લેબ",
-    "card_upload_desc": "AI વિઝન ૧૮ પાક-રોગ વર્ગોમાં રોગની ઓળખ કરે છે (ટામેટા, બટાટા, મકાઈ, સફરજન, દ્રાક્ષ, મરચાં).",
+    "card_upload_desc": "AI વિઝન ૩૯ પાક-રોગ વર્ગોમાં રોગની ઓળખ કરે છે (૧૪ પાક: ટામેટા, બટાટા, મકાઈ, સફરજન, દ્રાક્ષ, મરચાં, નારંગી, બ્લુબેરી, ચેરી, પીચ, રાસબરી, સોયાબીન, કોળું, સ્ટ્રોબેરી).",
     "label_target_crop": "તપાસ માટેનો પાક (વૈકલ્પિક / આપમેળે ઓળખ):",
     "crop_opt_auto": "🔍 આપમેળે ઓળખ (કોઈપણ પાંદડું / છોડ)",
     "crop_opt_tomato": "🍅 ટામેટાં (Tomato)",
@@ -631,6 +685,14 @@ const TRANSLATIONS = {
     "crop_opt_apple": "🍏 સફરજન (Apple)",
     "crop_opt_grape": "🍇 દ્રાક્ષ (Grape)",
     "crop_opt_pepper": "🫑 કેપ્સિકમ / મરચાં (Bell Pepper)",
+    "crop_opt_blueberry": "🫐 બ્લુબેરી (Blueberry)",
+    "crop_opt_cherry": "🍒 ચેરી (Cherry)",
+    "crop_opt_orange": "🍊 નારંગી / સંતરા (Orange / Citrus)",
+    "crop_opt_peach": "🍑 પીચ (Peach)",
+    "crop_opt_raspberry": "🍇 રાસબરી (Raspberry)",
+    "crop_opt_soybean": "🌱 સોયાબીન (Soybean)",
+    "crop_opt_squash": "🎃 કોળું / સ્ક્વોશ (Squash / Pumpkin)",
+    "crop_opt_strawberry": "🍓 સ્ટ્રોબેરી (Strawberry)",
     "crop_cotton": "કપાસ (Cotton)",
     "crop_fallow": "પડતર જમીન",
     "crop_legumes": "કઠોળ વર્ગના પાક",
@@ -727,6 +789,7 @@ const TRANSLATIONS = {
     "quick_prompts_title": "ઝડપી પ્રશ્નો:",
     "chat_welcome": "નમસ્તે! હું તમારો એઆઈ કૃષિ સલાહકાર છું. પાક રોગ, સિંચાઈ અથવા ખાતર વિશે કોઈ પણ પ્રશ્ન પૂછો.",
     "btn_send": "મોકલો",
+    "btn_clear_chat": "ચેટ સાફ કરો",
     "iot_title": "📡 IoT સેન્સર ગેટવે (ESP32 લાઈવ સ્ટ્રીમ)",
     "tag_bonus_f": "એજ IoT ગેટવે",
     "gauge_moist": "જમીન ભેજ",
@@ -758,6 +821,11 @@ const TRANSLATIONS = {
     "auth_loc_label": "જિલ્લો / રાજ્ય:",
     "auth_crop_label": "મુખ્ય પાક:",
     "auth_lang_label": "પસંદગીની ભાષા:",
+    "auth_theme_label": "🎨 થીમ અને ડિસ્પ્લે મોડ:",
+    "theme_opt_standard": "🌿 ખેતર લીલું (સ્ટાન્ડર્ડ)",
+    "theme_opt_dark": "🌙 રાત્રિ મોડ (ડાર્ક)",
+    "theme_opt_contrast": "☀️ તેજ તડકો મોડ (હાઈ કોન્ટ્રાસ્ટ)",
+    "theme_opt_harvest": "🌾 સોનેરી લણણી (એમ્બર)",
     "btn_login_submit": "ખાતામાં લૉગ ઇન કરો",
     "btn_register_submit": "મારું ખેડૂત ખાતું બનાવો",
     "btn_back_home": "⬅ મુખ્ય સ્કેનર પર પાછા",
@@ -842,6 +910,8 @@ const TRANSLATIONS = {
     "theme_sunlight_sub": "ખેતરમાં તેજ તડકા માટે",
     "theme_night": "નાઇટ મોડ (ડાર્ક)",
     "theme_night_sub": "ઓછી ચમકવાળો અંધકાર મોડ",
+    "theme_harvest": "સુવર્ણ લણણી (હાર્વેસ્ટ)",
+    "theme_harvest_sub": "હૂંફાળો અંબર રંગ",
     "set_label_fontsize": "ફોન્ટ વાંચન કદ",
     "font_normal": "સામાન્ય (100%)",
     "font_large": "મોટું કદ (115% વરિષ્ઠ)",
@@ -888,6 +958,7 @@ const TRANSLATIONS = {
     "loc_gps_mode": "जीपीएस आपोआप",
     "loc_manual_mode": "राज्य व जिल्हा",
     "nav_login": "लॉग इन / नोंदणी",
+    "nav_settings": "सेटिंग्ज आणि प्रोफाइल",
     "tab_disease": "🌿 वनस्पती रोग निदान प्रयोगशाळा",
     "tab_crop": "🌾 स्मार्ट पीक नियोजक",
     "tab_irrigation": "💧 अचूक सिंचन व हवामान",
@@ -897,7 +968,7 @@ const TRANSLATIONS = {
     "tab_report": "📊 बेंचमार्क व फील्ड पडताळणी",
     "card_upload_title": "📷 पानाचा फोटो अपलोड करा",
     "tag_core": "AI व्हिजन वनस्पती रोग निदान लॅब",
-    "card_upload_desc": "AI व्हिजन १८ पिकांच्या रोगांचे अचूक निदान करते (टोमॅटो, बटाटा, मका, सफरचंद, द्राक्षे, मिरची).",
+    "card_upload_desc": "AI व्हिजन ३९ पिकांच्या रोगांचे अचूक निदान करते (१४ पिके: टोमॅटो, बटाटा, मका, सफरचंद, द्राक्षे, मिरची, संत्रा, ब्लूबेरी, चेरी, पीच, रासबेरी, सोयाबीन, भोपळा, स्ट्रॉबेरी).",
     "label_target_crop": "तपासणीसाठी पीक निवडा (पर्यायी / आपोआप ओळख):",
     "crop_opt_auto": "🔍 आपोआप ओळख (कोणतीही वनस्पती / पान)",
     "crop_opt_tomato": "🍅 टोमॅटो (Tomato)",
@@ -906,6 +977,14 @@ const TRANSLATIONS = {
     "crop_opt_apple": "🍏 सफरचंद (Apple)",
     "crop_opt_grape": "🍇 द्राक्षे (Grape)",
     "crop_opt_pepper": "🫑 ढोबळी / सिमला मिरची (Bell Pepper)",
+    "crop_opt_blueberry": "🫐 ब्लूबेरी (Blueberry)",
+    "crop_opt_cherry": "🍒 चेरी (Cherry)",
+    "crop_opt_orange": "🍊 संत्रा (Orange / Citrus)",
+    "crop_opt_peach": "🍑 पीच (Peach)",
+    "crop_opt_raspberry": "🍇 रासबेरी (Raspberry)",
+    "crop_opt_soybean": "🌱 सोयाबीन (Soybean)",
+    "crop_opt_squash": "🎃 भोपळा / स्क्वॅश (Squash / Pumpkin)",
+    "crop_opt_strawberry": "🍓 स्ट्रॉबेरी (Strawberry)",
     "crop_cotton": "कापूस (Cotton)",
     "crop_fallow": "पडीक जमीन",
     "crop_legumes": "कडधान्य / डाळी",
@@ -1002,6 +1081,7 @@ const TRANSLATIONS = {
     "quick_prompts_title": "त्वरित प्रश्न:",
     "chat_welcome": "नमस्कार! मी आपला AI शेती सल्लागार आहे. पीक रोग, सिंचन किंवा खतांबद्दल कोणताही प्रश्न विचारा.",
     "btn_send": "पाठवा",
+    "btn_clear_chat": "चॅट साफ करा",
     "iot_title": "📡 IoT सेन्सर गेटवे (ESP32 थेट प्रवाह)",
     "tag_bonus_f": "एज IoT गेटवे",
     "gauge_moist": "मातीतील ओलावा",
@@ -1033,6 +1113,11 @@ const TRANSLATIONS = {
     "auth_loc_label": "राज्य / जिल्हा:",
     "auth_crop_label": "मुख्य पीक:",
     "auth_lang_label": "पसंतीची भाषा:",
+    "auth_theme_label": "🎨 थीम आणि डिस्प्ले मोड:",
+    "theme_opt_standard": "🌿 शेत हिरवा (प्रमाणित)",
+    "theme_opt_dark": "🌙 रात्रीचा मोड (डार्क)",
+    "theme_opt_contrast": "☀️ प्रखर सूर्यप्रकाश मोड (हाय कॉन्ट्रास्ट)",
+    "theme_opt_harvest": "🌾 सोनेरी कापणी (अंबर)",
     "btn_login_submit": "खात्यात प्रवेश करा",
     "btn_register_submit": "माझे शेतकरी खाते उघडा",
     "btn_back_home": "⬅ मुख्य स्कॅनरवर परत",
@@ -1117,6 +1202,8 @@ const TRANSLATIONS = {
     "theme_sunlight_sub": "शेतात कडक उन्हासाठी",
     "theme_night": "नाईट मोड (डार्क)",
     "theme_night_sub": "कमी प्रकाशाचा गडद मोड",
+    "theme_harvest": "सोनेरी कापणी (हार्वेस्ट)",
+    "theme_harvest_sub": "उबदार अंबर माती रंग",
     "set_label_fontsize": "फॉन्ट आकार (वाचनीयता)",
     "font_normal": "मानक (100%)",
     "font_large": "मोठा आकार (115% ज्येष्ठ)",
@@ -1247,7 +1334,7 @@ document.addEventListener('DOMContentLoaded', () => {
   refreshComPorts();
   loadArduinoSketch();
   fetchNetworkIp();
-  setInterval(checkIoTStatusAndTelemetry, 3000);
+  scheduleIoTTelemetryPolling();
 
   // 6. Drag & drop support
   const dropZone = document.getElementById('drop-zone');
@@ -1271,15 +1358,22 @@ document.addEventListener('DOMContentLoaded', () => {
   // 8. Try auto GPS detection if in GPS mode
   if (currentLocMode === 'gps' && navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
-      pos => {
+      async (pos) => {
         userLatitude = pos.coords.latitude;
         userLongitude = pos.coords.longitude;
-        userLocationName = `Field GPS (${userLatitude.toFixed(2)}, ${userLongitude.toFixed(2)})`;
-        const liveBadge = document.getElementById('live-weather-badge');
-        if (liveBadge) liveBadge.innerText = "📍 GPS Synced";
-        fetchLiveWeather();
+        const nearest = findNearestDistrict(userLatitude, userLongitude);
+        userLocationName = `${nearest.district}, ${nearest.state}`;
+        localStorage.setItem('agrismart_last_location', JSON.stringify({
+          lat: userLatitude,
+          lon: userLongitude,
+          name: userLocationName,
+          state: nearest.state,
+          district: nearest.district
+        }));
+        await fetchLiveWeather();
       },
-      err => { console.log("GPS prompt skipped, using default location."); }
+      (err) => { console.log("GPS prompt skipped, using current/saved location:", userLocationName); },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
     );
   }
 });
@@ -1318,6 +1412,19 @@ function changeGlobalLanguage(lang, save = true) {
   }
 }
 
+let iotTelemetryTimer = null;
+
+function scheduleIoTTelemetryPolling() {
+  if (iotTelemetryTimer) {
+    clearInterval(iotTelemetryTimer);
+    iotTelemetryTimer = null;
+  }
+  const iotTab = document.getElementById('tab-iot');
+  const isIotActive = iotTab && iotTab.classList.contains('active');
+  const intervalMs = isIotActive ? 3000 : 10000;
+  iotTelemetryTimer = setInterval(checkIoTStatusAndTelemetry, intervalMs);
+}
+
 function switchTab(tabId) {
   document.querySelectorAll('.tab-content').forEach(tab => tab.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
@@ -1325,12 +1432,24 @@ function switchTab(tabId) {
   const activeContent = document.getElementById(tabId);
   if (activeContent) activeContent.classList.add('active');
 
-  const activeBtn = Array.from(document.querySelectorAll('.tab-btn')).find(b => b.getAttribute('onclick').includes(tabId));
+  const activeBtn = Array.from(document.querySelectorAll('.tab-btn')).find(b => b.getAttribute('onclick') && b.getAttribute('onclick').includes(tabId));
   if (activeBtn) activeBtn.classList.add('active');
+
+  // Synchronize single header settings button
+  const headerSettingsBtn = document.getElementById('btn-settings-header');
+  if (headerSettingsBtn) {
+    headerSettingsBtn.classList.toggle('active', tabId === 'tab-settings');
+  }
 
   if (tabId === 'tab-settings') {
     populateSettingsForm();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
+
+  if (tabId === 'tab-iot') {
+    checkIoTStatusAndTelemetry();
+  }
+  scheduleIoTTelemetryPolling();
 }
 
 // =================================================================
@@ -1355,11 +1474,38 @@ function setLocMode(mode) {
   }
 }
 
+function findNearestDistrict(lat, lon) {
+  let minDistance = Infinity;
+  let bestState = "Gujarat";
+  let bestDistrict = "Ahmedabad";
+
+  for (const [state, districts] of Object.entries(DISTRICT_DATA)) {
+    for (const [district, info] of Object.entries(districts)) {
+      if (info && typeof info.lat === 'number' && typeof info.lon === 'number') {
+        const dLat = (lat - info.lat);
+        const dLon = (lon - info.lon);
+        const distSq = (dLat * dLat) + (dLon * dLon);
+        if (distSq < minDistance) {
+          minDistance = distSq;
+          bestState = state;
+          bestDistrict = district;
+        }
+      }
+    }
+  }
+  return { state: bestState, district: bestDistrict };
+}
+
 function initManualLocationSelectors() {
   const stateSel = document.getElementById('sel-state');
   if (!stateSel) return;
-  const selectedState = stateSel.value || 'Gujarat';
+  const selectedState = (savedLoc && savedLoc.state) || stateSel.value || 'Gujarat';
+  stateSel.value = selectedState;
   populateDistricts(selectedState);
+  if (savedLoc && savedLoc.district) {
+    const distSel = document.getElementById('sel-district');
+    if (distSel) distSel.value = savedLoc.district;
+  }
 }
 
 function populateDistricts(stateName) {
@@ -1397,6 +1543,13 @@ function onDistrictChanged(districtName) {
     userLatitude = info.lat;
     userLongitude = info.lon;
     userLocationName = `${districtName}, ${stateName}`;
+    localStorage.setItem('agrismart_last_location', JSON.stringify({
+      lat: userLatitude,
+      lon: userLongitude,
+      name: userLocationName,
+      state: stateName,
+      district: districtName
+    }));
     fetchLiveWeather();
 
     // Sync Tab 2 dropdowns
@@ -1445,6 +1598,13 @@ function syncCropDistrictCoords() {
     userLatitude = info.lat;
     userLongitude = info.lon;
     userLocationName = `${districtName}, ${stateName}`;
+    localStorage.setItem('agrismart_last_location', JSON.stringify({
+      lat: userLatitude,
+      lon: userLongitude,
+      name: userLocationName,
+      state: stateName,
+      district: districtName
+    }));
     fetchLiveWeather();
     const cropSoil = document.getElementById('crop-soil');
     if (cropSoil && info.soil) cropSoil.value = info.soil;
@@ -1459,20 +1619,86 @@ function detectGPSLocation() {
     return;
   }
 
+  const liveBadge = document.getElementById('live-weather-badge');
+  if (liveBadge) liveBadge.innerText = "📍 Detecting GPS...";
+
   navigator.geolocation.getCurrentPosition(
-    (pos) => {
+    async (pos) => {
       userLatitude = pos.coords.latitude;
       userLongitude = pos.coords.longitude;
-      userLocationName = `GPS Location (${userLatitude.toFixed(3)}°N, ${userLongitude.toFixed(3)}°E)`;
-      const liveBadge = document.getElementById('live-weather-badge');
-      if (liveBadge) liveBadge.innerText = "📍 GPS Synced ✓";
-      fetchLiveWeather();
+
+      // 1. Immediately determine nearest district and state
+      const nearest = findNearestDistrict(userLatitude, userLongitude);
+      let cityName = nearest.district;
+      let stateName = nearest.state;
+      userLocationName = `${cityName}, ${stateName}`;
+
+      // 2. Immediately update the live weather badge with the real city & state name
+      if (liveBadge) {
+        liveBadge.innerText = `📍 ${cityName}, ${stateName}`;
+      }
+
+      // 3. Sync manual state & district selectors in navbar and crop tab
+      const stateSel = document.getElementById('sel-state');
+      if (stateSel) {
+        stateSel.value = stateName;
+        populateDistricts(stateName);
+        const distSel = document.getElementById('sel-district');
+        if (distSel) distSel.value = cityName;
+      }
+      const cropState = document.getElementById('crop-state-input');
+      if (cropState) {
+        cropState.value = stateName;
+        syncCropDistrictOptions(stateName);
+        const cropDist = document.getElementById('crop-district-input');
+        if (cropDist) cropDist.value = cityName;
+      }
+
+      // 4. Save to localStorage so on refresh it shows the exact same city name
+      localStorage.setItem('agrismart_last_location', JSON.stringify({
+        lat: userLatitude,
+        lon: userLongitude,
+        name: userLocationName,
+        state: stateName,
+        district: cityName
+      }));
+
+      // 5. Query reverse geocode asynchronously to refine if hyper-local town/locality exists
+      try {
+        const geoPromise = fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${userLatitude}&longitude=${userLongitude}&localityLanguage=en`);
+        const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500));
+        const geoRes = await Promise.race([geoPromise, timeoutPromise]);
+        if (geoRes && geoRes.ok) {
+          const geoData = await geoRes.json();
+          const fineCity = geoData.city || geoData.locality || geoData.principalSubdivisionDistrict;
+          const fineState = geoData.principalSubdivision || stateName;
+          if (fineCity && fineCity.toLowerCase() !== 'unnamed') {
+            cityName = fineCity;
+            stateName = fineState;
+            userLocationName = `${cityName}, ${stateName}`;
+            localStorage.setItem('agrismart_last_location', JSON.stringify({
+              lat: userLatitude,
+              lon: userLongitude,
+              name: userLocationName,
+              state: stateName,
+              district: cityName
+            }));
+          }
+        }
+      } catch (e) {
+        // Fallback to nearest district
+      }
+
+      // 6. Fetch live weather with real city name
+      await fetchLiveWeather();
       calculateIrrigation();
-      showToast("✓ GPS location synced successfully.", "success");
+      showToast(`✓ Field GPS Synced: ${userLocationName}`, "success");
     },
     (err) => {
+      if (liveBadge) liveBadge.innerText = `☁ ${userLocationName}`;
       alert("Could not access GPS location. Please allow location permissions in your browser: " + err.message);
-    }
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
   );
 }
 
@@ -1501,7 +1727,11 @@ async function fetchLiveWeather() {
 
     const liveBadge = document.getElementById('live-weather-badge');
     if (liveBadge) {
-      liveBadge.innerText = `☁ ${data.current_weather.temperature_c}°C | ${data.location.split('(')[0].trim()}`;
+      let locDisplay = (data.location || userLocationName || '').split('(')[0].replace(/GPS Location|Field GPS|city name/gi, '').trim();
+      if (!locDisplay || locDisplay.length < 2) {
+        locDisplay = userLocationName;
+      }
+      liveBadge.innerText = `☁ ${data.current_weather.temperature_c}°C | ${locDisplay}`;
     }
 
     // Render alerts
@@ -1799,6 +2029,32 @@ function handleFileUpload(event) {
 }
 
 function processSelectedFile(file) {
+  if (!file) return;
+
+  // 1. Client-side size validation (10 MB maximum)
+  const MAX_SIZE_BYTES = 10 * 1024 * 1024;
+  if (file.size > MAX_SIZE_BYTES) {
+    showToast('File size exceeds the 10 MB limit. Please choose a smaller photo.', 'error');
+    return;
+  }
+
+  // 2. Client-side minimum size check
+  if (file.size < 100) {
+    showToast('Selected file is empty or corrupted. Please choose a valid image.', 'error');
+    return;
+  }
+
+  // 3. File type & extension validation
+  const validExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.bmp'];
+  const fileName = (file.name || '').toLowerCase();
+  const hasValidExt = validExtensions.some(ext => fileName.endsWith(ext));
+  const isImageMime = file.type && (file.type.startsWith('image/') || file.type === 'application/octet-stream');
+
+  if (!hasValidExt && !isImageMime) {
+    showToast('Unsupported file format. Please upload a JPG, PNG, WEBP, or BMP image.', 'error');
+    return;
+  }
+
   currentSelectedImageFile = file;
   hideInvalidPlantAlert();
   const reader = new FileReader();
@@ -2392,6 +2648,10 @@ function updateAuthUI() {
 function openAuthModal() {
   document.getElementById('auth-modal').classList.add('active');
   setAuthMode('login');
+  const themeSelect = document.getElementById('auth-theme-select');
+  if (themeSelect) {
+    themeSelect.value = currentPreferences.theme || 'standard';
+  }
 }
 
 function closeAuthModal() {
@@ -2433,6 +2693,9 @@ async function handleAuthSubmit() {
     return;
   }
 
+  // Read preferred theme chosen by user in the auth modal
+  const chosenTheme = document.getElementById('auth-theme-select')?.value || 'standard';
+
   if (authMode === 'register') {
     const name = document.getElementById('auth-name').value.trim();
     if (name.length < 2) {
@@ -2456,7 +2719,13 @@ async function handleAuthSubmit() {
         body: JSON.stringify(payload)
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Registration failed');
+      if (!res.ok) {
+        if (res.status === 429) {
+          const waitSec = data.retry_after || 2;
+          throw new Error(`⏳ ${data.detail || `Rate limit active. Please wait ${waitSec}s before retrying.`}`);
+        }
+        throw new Error(data.detail || 'Registration failed');
+      }
       
       currentUser = data.user;
       currentUser.is_guest = false;
@@ -2464,6 +2733,7 @@ async function handleAuthSubmit() {
       if (currentUser.language) {
         changeGlobalLanguage(currentUser.language, true);
       }
+      applyTheme(chosenTheme, false);
       closeAuthModal();
       updateAuthUI();
       showToast(`Welcome to AgriSmart AI, ${currentUser.name}! You are logged in permanently.`, 'success');
@@ -2480,7 +2750,13 @@ async function handleAuthSubmit() {
         body: JSON.stringify({ email_or_phone: emailPhone, password: password })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Login failed');
+      if (!res.ok) {
+        if (res.status === 429) {
+          const waitSec = data.retry_after || 2;
+          throw new Error(`⏳ ${data.detail || `Rate limit active. Please wait ${waitSec}s before retrying.`}`);
+        }
+        throw new Error(data.detail || 'Login failed');
+      }
 
       currentUser = data.user;
       currentUser.is_guest = false;
@@ -2488,6 +2764,7 @@ async function handleAuthSubmit() {
       if (currentUser.language) {
         changeGlobalLanguage(currentUser.language, true);
       }
+      applyTheme(chosenTheme, false);
       closeAuthModal();
       updateAuthUI();
       showToast(`Welcome back, ${currentUser.name}! Logged in permanently.`, 'success');
@@ -2897,23 +3174,63 @@ function renderSustainabilityScore(data) {
 // 14. GROUNDED AGRONOMY AI ADVISOR (CHAT)
 // =================================================================
 function askQuick(q) {
-  document.getElementById('chat-input').value = q;
-  sendChatMessage();
+  const input = document.getElementById('chat-input');
+  if (input) {
+    input.value = q;
+    sendChatMessage();
+  }
+}
+
+function clearChatMessages() {
+  const windowEl = document.getElementById('chat-window');
+  if (!windowEl) return;
+  const dict = TRANSLATIONS[currentLanguage] || TRANSLATIONS['en'];
+  windowEl.innerHTML = `
+    <div class="chat-msg bot">
+      <strong>🌱 AgriSmart Assistant:</strong>
+      <p data-i18n="chat_welcome">${dict.chat_welcome || 'Namaste! I am your AI Agronomy Advisor. Ask me anything about crop diseases, pest remedies, irrigation timing, or fertilizer schedules. I provide verified ICAR-backed recommendations with voice support.'}</p>
+    </div>
+  `;
+  showToast('🧹 Chat history cleared!', 'info');
 }
 
 async function sendChatMessage() {
   const input = document.getElementById('chat-input');
+  const sendBtn = document.getElementById('btn-chat-send');
+  if (!input) return;
+
   const text = input.value.trim();
   if (!text) return;
-  input.value = '';
 
   const windowEl = document.getElementById('chat-window');
+  if (!windowEl) return;
 
-  // User msg
+  // Clear input and disable controls while processing
+  input.value = '';
+  input.disabled = true;
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.dataset.origText = sendBtn.innerHTML;
+    sendBtn.innerHTML = '<span>⏳</span> <span>...</span>';
+  }
+
+  // Append user message
   const userDiv = document.createElement('div');
   userDiv.className = 'chat-msg user';
   userDiv.innerText = text;
   windowEl.appendChild(userDiv);
+  windowEl.scrollTop = windowEl.scrollHeight;
+
+  // Append typing indicator bubble
+  const typingDiv = document.createElement('div');
+  typingDiv.className = 'chat-msg bot chat-typing-bubble';
+  typingDiv.innerHTML = `
+    <div style="display:flex; align-items:center; gap:8px; font-size:0.85rem; color:#047857;">
+      <span class="chat-typing-dot">🌱</span>
+      <em>AgriSmart AI is searching 10,800+ ICAR guidelines & verifying online...</em>
+    </div>
+  `;
+  windowEl.appendChild(typingDiv);
   windowEl.scrollTop = windowEl.scrollHeight;
 
   try {
@@ -2922,11 +3239,21 @@ async function sendChatMessage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: text, language: currentLanguage })
     });
+
+    if (!res.ok) {
+      throw new Error(`Server returned HTTP ${res.status}`);
+    }
+
     const data = await res.json();
+
+    // Remove typing indicator
+    if (typingDiv && typingDiv.parentNode) {
+      typingDiv.parentNode.removeChild(typingDiv);
+    }
 
     const botDiv = document.createElement('div');
     botDiv.className = 'chat-msg bot';
-    
+
     let consensusBarHtml = '';
     if (data.consensus_score_pct) {
       consensusBarHtml = `
@@ -2946,26 +3273,64 @@ async function sendChatMessage() {
     }
 
     botDiv.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-        <strong>🌱 ${escapeHtml(data.topic)}</strong>
-        <button class="btn-tts" type="button">🔊 Voice</button>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:8px;">
+        <strong>🌱 ${escapeHtml(data.topic || 'AgriSmart Advisor')}</strong>
+        <button class="btn-tts" type="button" style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:6px; padding:2px 8px; font-size:0.75rem; cursor:pointer;">🔊 Voice</button>
       </div>
-      <p style="white-space: pre-line; line-height: 1.5;">${escapeHtml(data.answer)}</p>
+      <p style="white-space: pre-line; line-height: 1.5; margin:4px 0;">${escapeHtml(data.answer || '')}</p>
       ${consensusBarHtml}
       <div style="font-size:0.75rem; color:#64748b; margin-top:6px; border-top:1px dashed #cbd5e1; padding-top:4px;">
-        <em>Verified Source: ${escapeHtml(data.grounded_source)}</em>
+        <em>Verified Source: ${escapeHtml(data.grounded_source || 'ICAR Agricultural Research Guidelines')}</em>
       </div>
     `;
+
     const ttsBtn = botDiv.querySelector('.btn-tts');
     if (ttsBtn) {
       ttsBtn.addEventListener('click', () => {
-        speakRaw(data.answer, currentLanguage);
+        if (ttsBtn.classList.contains('speaking')) {
+          stopAudio();
+          ttsBtn.classList.remove('speaking');
+          ttsBtn.innerText = '🔊 Voice';
+        } else {
+          document.querySelectorAll('.btn-tts').forEach(b => {
+            b.classList.remove('speaking');
+            b.innerText = '🔊 Voice';
+          });
+          ttsBtn.classList.add('speaking');
+          ttsBtn.innerText = '⏹️ Stop';
+          speakRaw(data.answer, currentLanguage);
+        }
       });
     }
+
     windowEl.appendChild(botDiv);
     windowEl.scrollTop = windowEl.scrollHeight;
+
   } catch (e) {
     console.error('Chat error:', e);
+    // Remove typing indicator if still present
+    if (typingDiv && typingDiv.parentNode) {
+      typingDiv.parentNode.removeChild(typingDiv);
+    }
+    const errDiv = document.createElement('div');
+    errDiv.className = 'chat-msg bot';
+    errDiv.style.borderLeft = '3px solid #ef4444';
+    errDiv.innerHTML = `
+      <strong>⚠️ AgriSmart Advisor:</strong>
+      <p style="color:#b91c1c; margin-top:4px; font-size:0.88rem;">
+        Could not connect to the advisory engine (${escapeHtml(e.message || 'Network Error')}). Please verify the AgriSmart AI server is running and try again.
+      </p>
+    `;
+    windowEl.appendChild(errDiv);
+    windowEl.scrollTop = windowEl.scrollHeight;
+  } finally {
+    // Re-enable input and button
+    input.disabled = false;
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.innerHTML = sendBtn.dataset.origText || 'Send';
+    }
+    input.focus();
   }
 }
 
@@ -2981,7 +3346,9 @@ let isWebSerialReading = false;
 async function fetchIoTTelemetry() {
   try {
     const res = await fetch('/api/iot/telemetry');
+    if (!res.ok) return;
     const data = await res.json();
+    if (!data || data.error) return;
     renderIoTTelemetryUI(data);
   } catch (e) {
     console.error('IoT telemetry fetch error:', e);
@@ -2992,7 +3359,12 @@ async function fetchIoTTelemetry() {
 async function checkIoTStatusAndTelemetry() {
   try {
     const resStatus = await fetch('/api/iot/status');
+    if (!resStatus.ok) {
+      if (resStatus.status === 429) return; // rate-limit backoff, silent
+      return;
+    }
     const statusData = await resStatus.json();
+    if (!statusData || statusData.error) return;
     updateIoTConnectionBadge(statusData);
 
     // Update live terminal log if available
@@ -3006,7 +3378,9 @@ async function checkIoTStatusAndTelemetry() {
 
     // Fetch telemetry
     const res = await fetch('/api/iot/telemetry');
+    if (!res.ok) return;
     const data = await res.json();
+    if (!data || data.error) return;
     renderIoTTelemetryUI(data);
   } catch (e) {
     // Non-blocking on network error
@@ -3581,9 +3955,20 @@ function initSettingsTab() {
   // Load stored preferences
   try {
     const savedPref = JSON.parse(localStorage.getItem('agrismart_preferences') || '{}');
+    const directTheme = localStorage.getItem('agrismart_theme');
+    if (directTheme) savedPref.theme = directTheme;
     currentPreferences = { ...currentPreferences, ...savedPref };
   } catch (e) {
     console.error('Error loading preferences:', e);
+  }
+
+  // Auto-detect system preference if user hasn't chosen one
+  if (!currentPreferences.theme) {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      currentPreferences.theme = 'dark';
+    } else {
+      currentPreferences.theme = 'standard';
+    }
   }
 
   // Apply saved theme and font scale immediately
@@ -3846,19 +4231,62 @@ function saveWebsitePreferences() {
 }
 
 function applyTheme(theme, showFeedback = false) {
+  if (!['standard', 'dark', 'high-contrast', 'harvest'].includes(theme)) {
+    theme = 'standard';
+  }
   currentPreferences.theme = theme;
-  document.body.classList.remove('dark-mode', 'high-contrast');
+  document.body.classList.remove('dark-mode', 'high-contrast', 'harvest-mode');
+  document.documentElement.setAttribute('data-theme', theme);
+  document.body.setAttribute('data-theme', theme);
 
   if (theme === 'dark') {
     document.body.classList.add('dark-mode');
   } else if (theme === 'high-contrast') {
     document.body.classList.add('high-contrast');
+  } else if (theme === 'harvest') {
+    document.body.classList.add('harvest-mode');
   }
 
-  localStorage.setItem('agrismart_theme', theme);
-  if (showFeedback) {
-    showToast(`Theme updated to ${theme.replace('-', ' ')}`, 'info');
+  // Synchronize Settings tab radio buttons
+  const radio = document.querySelector(`input[name="display-theme"][value="${theme}"]`);
+  if (radio) radio.checked = true;
+
+  // Highlight active theme option card in settings
+  document.querySelectorAll('.theme-option-card').forEach(card => {
+    card.style.outline = 'none';
+  });
+  const activeCard = document.getElementById(`card-theme-${theme}`);
+  if (activeCard) {
+    if (theme === 'standard') activeCard.style.outline = '2px solid #059669';
+    else if (theme === 'dark') activeCard.style.outline = '2px solid #10b981';
+    else if (theme === 'high-contrast') activeCard.style.outline = '2px solid #000000';
+    else if (theme === 'harvest') activeCard.style.outline = '2px solid #d97706';
   }
+
+  // Synchronize quick navbar theme pill buttons
+  document.querySelectorAll('.theme-pill-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-theme-val') === theme);
+  });
+
+  localStorage.setItem('agrismart_theme', theme);
+  localStorage.setItem('agrismart_preferences', JSON.stringify(currentPreferences));
+
+  if (showFeedback) {
+    const themeNames = {
+      'standard': '🌿 Farm Green (Standard)',
+      'dark': '🌙 Night Mode (Dark)',
+      'high-contrast': '☀️ Sunlight Mode (High-Contrast)',
+      'harvest': '🌾 Golden Harvest (Amber)'
+    };
+    showToast(`Theme updated to ${themeNames[theme] || theme}`, 'info');
+  }
+}
+
+function cycleAppTheme() {
+  const themes = ['standard', 'dark', 'high-contrast', 'harvest'];
+  const curIdx = themes.indexOf(currentPreferences.theme || 'standard');
+  const nextTheme = themes[(curIdx + 1) % themes.length];
+  applyTheme(nextTheme, true);
 }
 
 function applyFontScale(scale, showFeedback = false) {
@@ -3922,7 +4350,13 @@ async function handleChangePassword() {
       })
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Password change failed');
+    if (!res.ok) {
+      if (res.status === 429) {
+        const waitSec = data.retry_after || 2;
+        throw new Error(`⏳ ${data.detail || `Rate limit active. Please wait ${waitSec}s before retrying.`}`);
+      }
+      throw new Error(data.detail || 'Password change failed');
+    }
 
     showToast('🔒 Password updated successfully!', 'success');
     document.getElementById('form-change-password').reset();
@@ -4000,3 +4434,21 @@ function playDiseaseAlertChime() {
     console.log('Audio chime not supported:', e);
   }
 }
+
+// --- Global Client-Side Error & Promise Rejection Sanitizer ---
+window.addEventListener('unhandledrejection', function (event) {
+  console.error('[AgriSmart Client Monitor] Unhandled Promise Rejection:', event.reason);
+  try {
+    const reasonMsg = (event.reason && (event.reason.message || event.reason.toString())) || '';
+    if (/(\\|\/home|\/Users|[A-Za-z]:\\|Traceback|sqlite|OperationalError|syntax\s*error)/i.test(reasonMsg)) {
+      if (typeof showToast === 'function') {
+        showToast('An unexpected client error occurred. Please refresh and try again.', 'error');
+      }
+    }
+  } catch (_) {}
+});
+
+window.addEventListener('error', function (event) {
+  console.error('[AgriSmart Client Monitor] Uncaught Window Error:', event.error || event.message);
+});
+
